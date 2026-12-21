@@ -1,4 +1,4 @@
-// GREEN PHONE EDIT: High Energy controls v3, website build. Kept loops save in the browser when the Claude page tools are missing. Adds the Effects pedal, matched effect levels, live meters, speaker and smoke.
+// GREEN PHONE EDIT: High Energy controls v4, website build. Adds the BPM readout, tap tempo and speed lock. Kept loops save in the browser when the Claude page tools are missing. Adds the Effects pedal, matched effect levels, live meters, speaker and smoke.
 "use strict";
 {
 const $ = id => document.getElementById(id), el = (t, txt, on) => { const e = document.createElement(t); if (txt != null) e.textContent = txt; if (on) e.onclick = on; return e; };
@@ -42,7 +42,7 @@ let lane = Promise.resolve();
 async function build(go) { // newest request wins
   const me = ++job;
   try { const wait = lane; let done; lane = new Promise(f => done = f); await wait; let v; try { if (me !== job) return; v = await cookUp(loop); } finally { done(); } if (me !== job) return; // one render at a time, stale ones are skipped
-    if (go || playing) start(v, playing ? phase() : 0); else live = v; say(name + ", " + Math.round(loop.bpm) + " beats a minute"); }
+    if (go || playing) start(v, playing ? phase() : 0); else live = v; say(name); } // the readout shows the speed now
   catch (e) { if (me === job) fail("A sound did not load. Tap again to retry.", e); }
 }
 async function queue() { // while one pass plays, the next one is chopped up and lined up on the seam
@@ -52,7 +52,7 @@ async function queue() { // while one pass plays, the next one is chopped up and
   catch (e) { console.error(e); }
 }
 function turnOver() { if (next && ac.currentTime >= next.t0) { const old = live; live = next; next = null; setTimeout(() => kill(old), 200); queue(); } }
-function use(r, n, go) { loop = Volt.clean(r); name = n; bar = 0; edit = -1; const s = knob("Speed"); s.v = loop.bpm; s.set(true); build(go); tracks(); paintBend(); }
+function use(r, n, go) { loop = Volt.clean(r); if (lockBpm !== null) loop.bpm = lockBpm; name = n; bar = 0; edit = -1; const s = knob("Speed"); s.v = loop.bpm; s.set(true); showBpm(); build(go); tracks(); paintBend(); }
 $("stomp").onclick = () => { audio(); if (playing) stop(); else if (live) start(live, 0); else if (loop) build(true); };
 
 /* knobs: drag up or down, or arrow keys */
@@ -72,7 +72,7 @@ function shape() { // Voltage and Crush add dirt, then get pulled back to the le
 }
 const fx = f => v => { if (ac) f(v); }, B = "#1f35ff", O = "#ff4a1c", Y = "#ffe500", W = "#fff", X = [56, 113.6, 171.2, 228.8, 286.4, 344];
 const K = [
-  new Knob("Speed", 100, 220, 172, [X[0], 273], O, v => { if (!loop || Math.round(v) === Math.round(loop.bpm)) return; loop.bpm = Math.round(v); retune(); }),
+  new Knob("Speed", 100, 220, 172, [X[0], 273], O, v => { if (lockBpm !== null) lockBpm = Math.round(v); showBpm(); if (!loop || Math.round(v) === Math.round(loop.bpm)) return; loop.bpm = Math.round(v); retune(); }),
   new Knob("Chaos", 0, 1, .35, [X[1], 273], Y, () => { if (playing) { clearTimeout(tune); tune = setTimeout(() => { if (playing && !next) queue(); }, 200); } }),
   new Knob("Tight", 0, 1, .2, [X[2], 273], B, retune),
   new Knob("Soul", 0, 2, 1, [X[3], 273], O, retune),
@@ -85,6 +85,20 @@ const K = [
   new Knob("Bass", -1, 1, 0, [X[4], 330], W, fx(v => to(N.bass.gain, v * 11))),
   new Knob("Chop", 0, 1, 0, [X[5], 330], O, fx(v => to(N.chopAmt.gain, v)))];
 $("zero").onclick = () => K.forEach(k => { if (k.n === "Speed" || k.v === k.zero) return; k.v = k.zero; k.set(); }) || setPedal(.6);
+
+/* BPM readout: tap it twice or more to set the speed, hold it to lock the speed across beats. GREEN PHONE EDIT */
+let lockBpm = null, taps = [], pressT, longDone = false;
+function showBpm() { const b = $("bpm"); b.firstChild.textContent = Math.round(knob("Speed").v); b.lastChild.textContent = lockBpm !== null ? "LOCK" : "BPM"; b.classList.toggle("lock", lockBpm !== null); b.setAttribute("aria-pressed", lockBpm !== null); }
+function setBpm(v) { const s = knob("Speed"); s.v = Math.round(Math.min(220, Math.max(100, v))); s.set(); }
+function tap() {
+  const t = performance.now(), b = $("bpm"); if (taps.length && t - taps[taps.length - 1] > 1500) taps = []; taps.push(t); if (taps.length > 6) taps.shift();
+  b.classList.add("tap"); setTimeout(() => b.classList.remove("tap"), 90); if (taps.length < 2) return say("Tap again");
+  const gap = (taps[taps.length - 1] - taps[0]) / (taps.length - 1); let v = 60000 / gap; while (v < 100) v *= 2; while (v > 220) v /= 2; setBpm(v); // slow taps count double, for half time
+}
+function lockIt() { lockBpm = lockBpm === null ? Math.round(knob("Speed").v) : null; taps = []; showBpm(); say(lockBpm !== null ? "Speed locked at " + lockBpm : "Speed unlocked"); }
+{ const b = $("bpm"); b.onpointerdown = e => { b.setPointerCapture(e.pointerId); longDone = false; clearTimeout(pressT); pressT = setTimeout(() => { longDone = true; lockIt(); }, 600); };
+  b.onpointerup = () => { clearTimeout(pressT); if (!longDone) tap(); }; b.onpointercancel = () => clearTimeout(pressT); b.oncontextmenu = e => e.preventDefault();
+  b.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (!e.repeat) tap(); } else if (e.key === "l" || e.key === "L") lockIt(); }; }
 
 /* Effects pedal: rock it up or down. The marked spot is level with the beat */
 let pedal = .6, pt; const fxGain = () => (pedal / .6) ** 1.6;
@@ -237,12 +251,13 @@ async function boot(s) {
   try { await Volt.load("2026-12-20-green-sound-archive-v2.json"); } catch (e) { return fail("The sound list did not load. Reload the page.", e); }
   $("cred").textContent = "Drums are Virtuosity Drums by Versilian Studios and Karoryfer Samples, CC0. Printer, scanner, typewriter and phone recordings are CC0, from Freesound. Electric piano is the Wurlitzer EP200 by Greg Sullivan, CC BY 3.0, trimmed, stacked into chords and driven here, github.com/sfzinstruments/GregSullivan.E-Pianos. Modem sounds are by ToneDeff BBS, CC BY 4.0, cut and leveled here, github.com/tonedeffbbs/modem-handshakes. Electric sounds are made from math.";
   if (s && Number.isFinite(s.pedal)) setPedal(s.pedal, true);
+  if (s && Number.isFinite(s.lockBpm)) lockBpm = s.lockBpm;
   if (s && Array.isArray(s.knobs)) s.knobs.forEach((v, i) => { if (K[i] && i > 0 && Number.isFinite(v)) { K[i].v = v; K[i].set(true); } });
   pads(); if (s && s.say) $("say").value = s.say; try { use(s && s.loop || BEATS[0], s && s.name || "Beat 1", false); } catch (e) { use(BEATS[0], "Beat 1", false); }
 }
 $("ask").hidden = true; $("keep").hidden = true;
 const hot = window.claude && window.claude.hot;
-if (hot && hot.snapshot) hot.snapshot(() => ({ loop, name, knobs: K.map(k => k.v), pedal, say: $("say").value }));
+if (hot && hot.snapshot) hot.snapshot(() => ({ loop, name, knobs: K.map(k => k.v), pedal, lockBpm, say: $("say").value }));
 if (hot && hot.ready) hot.ready(boot); else boot(hot && hot.data);
 if (window.claude && claude.use) {
   claude.use("sample").then(x => { sample = x; $("ask").hidden = !x; });
