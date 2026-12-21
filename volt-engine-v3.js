@@ -1,4 +1,4 @@
-// GREEN PHONE EDIT: High Energy engine v2, grown from the Potato Pedal engine v2. Turns a recipe (plain data) into a seamless stereo loop.
+// GREEN PHONE EDIT: High Energy engine v3. Turns a recipe (plain data) into six seamless stereo layers that play in step.
 "use strict";
 const Volt = (() => {
   const SR = 44100, clamp = (v, a, b, d) => Number.isFinite(+v) && v !== null && v !== "" ? Math.min(b, Math.max(a, +v)) : d;
@@ -6,6 +6,8 @@ const Volt = (() => {
   const ROLL = { d: [2, 0], r: [3, 0], q: [4, 0], z: [8, 0], u: [4, 3], v: [4, -3] }; // hits inside one 16th, and semitones added by each
   const EFFECT = { perc: 1, hat: 1, lead: 1, texture: 1 }; // electric sounds in these jobs are bright, so they sit lower and follow the Effects pedal
   const DRUM = { kick: 1, snare: 1, hat: 1, perc: 1 };
+  const LAYERS = ["Kick", "Snare", "Tops", "Bass", "Soul", "Sparks"];
+  const layerOf = t => t.job === "kick" ? 0 : t.job === "snare" ? 1 : t.job === "bass" ? 3 : byId[t.hit].bucket === "electric" ? 5 : t.job === "hat" || t.job === "perc" ? 2 : 4;
   let cat = null, base = "", raw = {}, cooked = new Map();
   const byId = {};
   async function load(url) {
@@ -57,7 +59,7 @@ const Volt = (() => {
   function clean(r) {
     if (!r || !Array.isArray(r.tracks)) throw new Error("no tracks");
     const bars = [1, 2, 4].includes(+r.bars) ? +r.bars : 2, n = bars * 16;
-    const tracks = r.tracks.slice(0, 18).filter(t => t && byId[t.hit]).map(t => {
+    const tracks = r.tracks.slice(0, 32).filter(t => t && byId[t.hit]).map(t => {
       let st = String(t.steps || "").replace(/[^1-9drqzuv.]/g, "."); if (!st) st = ".";
       while (st.length < n) st += st; st = st.slice(0, n);
       let c = 0; for (const s of st) if (s !== ".") c++;
@@ -69,33 +71,42 @@ const Volt = (() => {
     if (!tracks.length) throw new Error("no known sounds");
     return { bpm: clamp(r.bpm, 50, 220, 120), bars, swing: clamp(r.swing, 0, .6, 0), tracks };
   }
-  // Mixes the loop by hand, sample by sample. Much quicker on a phone than building audio nodes.
-  async function render(r, mod) { // mod holds the Tight, Soul and Sparks knobs
-    const m0 = { tight: .2, soul: 1, sparks: 1, fx: 1, ...mod }, hold = .34 * .07 ** m0.tight, s16 = 15 / r.bpm, N = Math.round(r.bars * 16 * s16 * SR), L = N / SR, P = Math.min(N, SR * 2), pre = P / SR, T = P + N;
-    const ctx = new OfflineAudioContext(1, 1, SR), at = (p, i) => pre + (p - 1) * L + (i + (i % 2 ? r.swing * .5 : 0)) * s16; // pass 0 only leaves its tails under pass 1
-    const kl = new Float32Array(T), kr = new Float32Array(T), ol = new Float32Array(T), or = new Float32Array(T), duck = new Float32Array(T).fill(1); let rest = performance.now();
-    for (const t of r.tracks) {
-      const bk = byId[t.hit].bucket, trim = bk === "soul" ? m0.soul : bk === "electric" ? m0.sparks * (EFFECT[t.job] ? .55 * m0.fx : 1) : 1, most = DRUM[t.job] ? Math.min(t.length, hold * (t.job === "kick" ? 1.3 : 1)) : t.length;
-      if (t.mute || trim < .01) continue;
-      const note0 = byId[t.hit].note, kick = t.job === "kick", dl = kick ? kl : ol, dr = kick ? kr : or, gl = Math.cos((t.pan + 1) * Math.PI / 4), gr = Math.sin((t.pan + 1) * Math.PI / 4), mono = t.job !== "perc" && t.job !== "hat";
+  // Each layer is mixed by hand, sample by sample, and remembered, so changing one layer does not cost a full render.
+  const dry = new Map();
+  async function layer(tracks, r, m0, N) {
+    const key = JSON.stringify([tracks.map(t => ({ ...t, mute: undefined, shift: undefined })), r.bpm, r.bars, r.swing, m0]); let d = dry.get(key);
+    if (d) { dry.delete(key); dry.set(key, d); return d; }
+    const hold = .34 * .07 ** m0.tight, s16 = 15 / r.bpm, L = N / SR, P = Math.min(N, SR * 2), pre = P / SR, T = P + N, at = (p, i) => pre + (p - 1) * L + (i + (i % 2 ? r.swing * .5 : 0)) * s16; // pass 0 only leaves its tails under pass 1
+    const ctx = new OfflineAudioContext(1, 1, SR), dl = new Float32Array(N), dr = new Float32Array(N), kicks = []; let rest = performance.now();
+    for (const t of tracks) {
+      const h = byId[t.hit], bk = h.bucket, drum = DRUM[t.job], trim = bk === "soul" ? m0.soul : bk === "electric" ? m0.sparks * (EFFECT[t.job] ? .55 * m0.fx : 1) : 1, most = drum ? Math.min(t.length, hold * (t.job === "kick" ? 1.3 : 1)) : t.length;
+      if (trim < .01) continue;
+      const key2 = (t.job === "bass" || t.job === "lead") && h.note !== null ? m0.key : 0, gl = Math.cos((t.pan + 1) * Math.PI / 4), gr = Math.sin((t.pan + 1) * Math.PI / 4), mono = t.job !== "perc" && t.job !== "hat", snap = drum ? m0.punch * 1.6 : 0;
       const on = [...t.steps].map((c, i) => [c, i]).filter(e => e[0] !== "."), seen = {};
       for (let p = 0; p < 2; p++) for (let j = 0; j < on.length; j++) {
         const [c, i] = on[j], t0 = at(p, i); if (t0 < 0) continue;
-        const pitch = t.notes ? t.notes[j % t.notes.length] - note0 : t.pitch, x = seen[pitch] || (seen[pitch] = (await cook({ ...t, pitch }, ctx)).getChannelData(0)), rate = 2 ** (pitch / 12);
+        const pitch = (t.notes ? t.notes[j % t.notes.length] - h.note : t.pitch) + key2, x = seen[pitch] || (seen[pitch] = (await cook({ ...t, pitch }, ctx)).getChannelData(0)), rate = 2 ** (pitch / 12);
         const nx = j + 1 < on.length ? at(p, on[j + 1][1]) : at(p + 1, on[0][1]), roll = ROLL[c], reps = roll ? roll[0] : 1;
         for (let k = 0; k < reps; k++) {
           const a = t0 + k * s16 / reps, v = trim * t.volume * (roll ? .6 + .35 * k / (reps - 1) : c / 9), rt = rate * (roll ? 2 ** (roll[1] * k / 12) : 1);
           const end = Math.min(a + most, a + x.length / SR / rt, mono ? nx : 1e9, k < reps - 1 ? a + s16 / reps : 1e9); if (end <= a + .004) continue;
-          const n0 = Math.round(a * SR), n1 = Math.min(T, Math.round(end * SR)), fade = Math.round(end * SR) - 132, bend = t.thump ? 1 + 3 * t.thump : 1, step = t.thump ? bend ** (-1 / 2205) : 1;
-          for (let n = n0, q = 0, z = bend; n < n1; n++) { const w = q | 0; if (w + 1 >= x.length) break; let y = (x[w] + (x[w + 1] - x[w]) * (q - w)) * v; if (n > fade) y *= Math.max(0, 1 - (n - fade) / 132); dl[n] += y * gl; dr[n] += y * gr; q += rt * z; if (z > 1) z = Math.max(1, z * step); }
+          const n0 = Math.round(a * SR), n1 = Math.min(T, Math.round(end * SR)), fade = Math.round(end * SR) - 132, bend = t.thump ? 1 + 3 * t.thump : 1, step = t.thump ? bend ** (-1 / 2205) : 1; let hot = snap;
+          for (let n = n0, q = 0, z = bend; n < n1; n++) { const w = q | 0; if (w + 1 >= x.length) break; if (n >= P) { let y = (x[w] + (x[w + 1] - x[w]) * (q - w)) * v; if (n > fade) y *= Math.max(0, 1 - (n - fade) / 132); if (hot > .01) y *= 1 + hot; dl[n - P] += y * gl; dr[n - P] += y * gr; } hot *= .9978; q += rt * z; if (z > 1) z = Math.max(1, z * step); }
         }
-        if (kick) { const n0 = Math.round(t0 * SR), len = Math.round(Math.min(.15, Math.max(.02, nx - t0 - .005)) * SR); for (let n = 0; n < len && n0 + n < T; n++) duck[n0 + n] = Math.min(duck[n0 + n], n < 88 ? 1 - .55 * n / 88 : .45 + .55 * (n - 88) / (len - 88)); }
+        if (t.job === "kick") kicks.push([Math.round(t0 * SR) - P, Math.round(Math.min(.15, Math.max(.02, nx - t0 - .005)) * SR)]);
+        if (performance.now() - rest > 10) { await new Promise(f => setTimeout(f)); rest = performance.now(); } // let the screen breathe
       }
-      if (performance.now() - rest > 12) { await new Promise(f => setTimeout(f)); rest = performance.now(); } // let the screen breathe
     }
-    const o = new AudioBuffer({ numberOfChannels: 2, length: N, sampleRate: SR }), out = [[ol, kl], [or, kr]].map(([a, b]) => { const x = new Float32Array(N); for (let i = 0; i < N; i++) x[i] = Math.tanh((a[P + i] * duck[P + i] + b[P + i]) * 1.8); return x; });
-    let m = 0; for (const x of out) for (let i = 0; i < N; i++) m = Math.max(m, Math.abs(x[i]));
-    out.forEach((x, c) => { if (m > 0) for (let i = 0; i < N; i++) x[i] *= .9 / m; o.copyToChannel(x, c); }); return o;
+    d = { l: dl, r: dr, kicks }; dry.set(key, d); while (dry.size > 14) dry.delete(dry.keys().next().value); return d;
+  }
+  async function render(r, mod) {
+    const m0 = { tight: .2, soul: 1, sparks: 1, fx: 1, punch: 0, key: 0, ...mod }, N = Math.round(r.bars * 16 * 15 / r.bpm * SR), parts = [];
+    for (let g = 0; g < 6; g++) { const tr = r.tracks.filter(t => !t.mute && layerOf(t) === g); parts.push(tr.length ? await layer(tr, r, { tight: g < 3 || g === 5 ? m0.tight : 0, punch: g < 3 || g === 5 ? m0.punch : 0, soul: g === 4 ? m0.soul : 1, sparks: m0.sparks, fx: m0.fx, key: g > 2 ? m0.key : 0 }, N) : null); }
+    const duck = new Float32Array(N).fill(1); // the kick pushes everything else down for a moment
+    if (parts[0]) for (const [n0, len] of parts[0].kicks) for (let n = Math.max(0, -n0); n < len && n0 + n < N; n++) duck[n0 + n] = Math.min(duck[n0 + n], n < 88 ? 1 - .55 * n / 88 : .45 + .55 * (n - 88) / (len - 88));
+    const L = new Float32Array(N), R = new Float32Array(N), stems = parts.map((d, g) => { if (!d) return null; const b = new AudioBuffer({ numberOfChannels: 2, length: N, sampleRate: SR }), x = b.getChannelData(0), y = b.getChannelData(1); for (let i = 0; i < N; i++) { const k = g ? duck[i] : 1; L[i] += x[i] = d.l[i] * k; R[i] += y[i] = d.r[i] * k; } return b; });
+    let m = 0, e = 0; for (let i = 0; i < N; i++) { const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > m) m = a; e += L[i] * L[i]; }
+    return { stems, length: N, gain: m > 0 ? .9 / Math.tanh(m * 1.8) : 1, raw: Math.sqrt(e / N) }; // gain is what the glue stage after the layers needs to land at the same level as before
   }
   // Chops the drums differently on every pass. The written loop is never touched.
   function mutate(r, c) {
@@ -113,5 +124,5 @@ const Volt = (() => {
     }
     return o;
   }
-  return { load, get, cook, clean, render, mutate, byId, JOBS, ROLL, hits: () => cat.hits, sources: () => cat.sources, SR };
+  return { load, get, cook, clean, render, mutate, layerOf, LAYERS, byId, JOBS, ROLL, hits: () => cat.hits, sources: () => cat.sources, SR };
 })();
