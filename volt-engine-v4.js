@@ -1,4 +1,4 @@
-// GREEN PHONE EDIT: High Energy engine v3. Turns a recipe (plain data) into six seamless stereo layers that play in step.
+// GREEN PHONE EDIT: High Energy engine v4. Takes from the microphone sit in the same catalog as the other sounds. Turns a recipe (plain data) into six seamless stereo layers that play in step.
 "use strict";
 const Volt = (() => {
   const SR = 44100, clamp = (v, a, b, d) => Number.isFinite(+v) && v !== null && v !== "" ? Math.min(b, Math.max(a, +v)) : d;
@@ -66,7 +66,7 @@ const Volt = (() => {
       const notes = Array.isArray(t.notes) && t.notes.length && byId[t.hit].note !== null ? t.notes.slice(0, 64).map(v => clamp(v, 20, 108, 48)) : null;
       return { hit: t.hit, job: JOBS[t.job] ? t.job : byId[t.hit].job, steps: st, notes, pitch: clamp(t.pitch, -36, 24, 0), thump: clamp(t.thump, 0, 1, 0), reverse: !!t.reverse,
         stretch: clamp(t.stretch, .25, 4, 1), crush: clamp(t.crush, 0, 1, 0), drive: clamp(t.drive, 0, 1, 0), lowpass: clamp(t.lowpass, 80, 18000, 18000), highpass: clamp(t.highpass, 20, 8000, 20),
-        length: clamp(t.length, .02, 4, 4), volume: clamp(t.volume, 0, 2, 1), pan: clamp(t.pan, -1, 1, 0), mute: !!t.mute };
+        length: clamp(t.length, .02, 4, 4), volume: clamp(t.volume, 0, 2, 1), pan: clamp(t.pan, -1, 1, 0), mute: !!t.mute, ...(t.chop ? { chop: 1 } : {}) };
     });
     if (!tracks.length) throw new Error("no known sounds");
     return { bpm: clamp(r.bpm, 50, 220, 120), bars, swing: clamp(r.swing, 0, .6, 0), tracks };
@@ -124,5 +124,7 @@ const Volt = (() => {
     }
     return o;
   }
-  return { load, get, cook, clean, render, mutate, layerOf, LAYERS, byId, JOBS, ROLL, hits: () => cat.hits, sources: () => cat.sources, SR };
+  function addTake(id, data, list) { raw["take/" + id] = Promise.resolve(data); for (const h of list) { h.pack = "take/" + id; h.source = "mic"; cat.hits.push(h); byId[h.id] = h; } }
+  function dropTake(id) { delete raw["take/" + id]; cat.hits = cat.hits.filter(h => { if (h.pack !== "take/" + id) return true; delete byId[h.id]; return false; }); }
+  return { addTake, dropTake, load, get, cook, clean, render, mutate, layerOf, LAYERS, byId, JOBS, ROLL, hits: () => cat.hits, sources: () => cat.sources, SR };
 })();
